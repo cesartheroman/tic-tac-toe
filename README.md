@@ -18,8 +18,5 @@ npm run build    # production build into dist/
 
 ## Deployment
 
-```sh
-npm run deploy   # builds and pushes dist/ to the gh-pages branch
-```
-
-GitHub Pages serves the `gh-pages` branch.
+Every push to `main` builds the app and deploys it to GitHub Pages through
+`.github/workflows/deploy.yml`. Pull requests run the build as a check.
