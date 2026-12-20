@@ -1,0 +1,190 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Superseded PR runs are cancelled; runs on main finish so deploys complete.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit and component tests
+        run: npm test
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        run: npm run test:e2e
+      # Uploaded even when tests fail, so the PR shows how far it got.
+      - name: Upload screenshots and demo video
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-media
+          path: media/
+          if-no-files-found: ignore
+      - name: Upload Playwright report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  # Pushes to main deploy once tests and build pass.
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+  # Posts the e2e screenshots and demo video as a comment on the PR.
+  # Images are stored on the `pr-media` branch so they render inline.
+  # Skipped for PRs from forks, which get a read-only token.
+  pr-media:
+    needs: test
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      TEST_RESULT: ${{ needs.test.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: e2e-media
+          path: media
+        continue-on-error: true
+
+      - name: Convert demo video to GIF
+        run: |
+          if [ ! -f media/demo.webm ]; then echo "No demo video"; exit 0; fi
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          ffmpeg -loglevel error -i media/demo.webm \
+            -vf "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" \
+            media/demo.gif
+
+      - name: Publish media to the pr-media branch
+        id: publish
+        run: |
+          dir="pr-${PR}/${SHA::7}"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          shopt -s nullglob
+          files=(media/screenshots/*.png media/demo.gif)
+          if [ ${#files[@]} -eq 0 ]; then echo "No media to publish"; exit 0; fi
+
+          git init -q pub && cd pub
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          if git fetch -q --depth 1 origin pr-media; then
+            git checkout -q -b pr-media FETCH_HEAD
+          else
+            git checkout -q --orphan pr-media
+          fi
+          mkdir -p "$dir"
+          cp "${files[@]/#/../}" "$dir/"
+          git add -A
+          git commit -q -m "Media for PR #${PR} at ${SHA::7}"
+          # Retry in case another PR pushed to pr-media at the same time.
+          for i in 1 2 3; do
+            git push -q origin pr-media && break
+            git pull -q --rebase origin pr-media
+          done
+
+      - name: Post or update the PR comment
+        run: |
+          marker='<!-- pr-media -->'
+          base="https://raw.githubusercontent.com/${REPO}/pr-media/${{ steps.publish.outputs.dir }}"
+          if [ "$TEST_RESULT" = success ]; then result='✅ Tests passed'; else result='❌ Tests failed'; fi
+          {
+            echo "$marker"
+            echo "## Preview for ${SHA::7}"
+            echo
+            echo "${result}. [Workflow run](${RUN_URL})"
+            echo
+            if [ -f media/demo.gif ]; then
+              echo "### Demo"
+              echo
+              echo "![Demo](${base}/demo.gif)"
+              echo
+            fi
+            shopt -s nullglob
+            shots=(media/screenshots/*.png)
+            if [ ${#shots[@]} -gt 0 ]; then
+              echo "### Screenshots"
+              echo
+              for f in "${shots[@]}"; do
+                name=$(basename "$f" .png)
+                title=$(echo "${name#[0-9]*-}" | tr '-' ' ')
+                echo "<details open><summary>${title^}</summary>"
+                echo
+                echo "![${title}](${base}/${name}.png)"
+                echo
+                echo "</details>"
+                echo
+              done
+            fi
+            if [ ! -f media/demo.gif ] && [ ${#shots[@]} -eq 0 ]; then
+              echo "No screenshots were captured. See the workflow run."
+            fi
+          } > comment.md
+
+          id=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${id}" -F body=@comment.md >/dev/null
+          else
+            gh pr comment "$PR" --repo "$REPO" --body-file comment.md
+          fi
