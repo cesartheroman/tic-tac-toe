@@ -69,3 +69,50 @@ h1 { margin: 0; font-size: 2rem; }
   color: var(--fg);
   cursor: pointer;
 }
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 1rem;
+}
+.segmented {
+  display: flex;
+  margin: 0;
+  padding: 3px;
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  background: var(--cell);
+}
+.segmented legend {
+  /* Visually hidden, still read by screen readers. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+.segmented label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 0.9rem;
+  border-radius: 7px;
+  font-size: 0.95rem;
+  cursor: pointer;
+  user-select: none;
+}
+.segmented label.on {
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 600;
+}
+.segmented label:has(input:focus-visible) {
+  outline: 3px solid var(--x);
+  outline-offset: 1px;
+}
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
