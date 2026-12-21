@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
 import { MEDIA_DIR, cell, status } from './helpers.js';
 
-// Records a short video of a full game for the PR media comment.
-// It is also a test: the game must play through to a win and a reset.
-test('demo: play a game to a win, then start another', async ({ browser }, testInfo) => {
-  const size = { width: 640, height: 640 };
+// Records a short video for the PR media comment: a game against the hard
+// computer, where you leave an opening and it wins.
+// It is also a test: the computer must spot and take the win.
+test('demo: lose to the hard computer, then start another game', async ({ browser }, testInfo) => {
+  const size = { width: 640, height: 720 };
   const context = await browser.newContext({
     viewport: size,
     recordVideo: { dir: testInfo.outputPath('video'), size },
@@ -12,21 +13,23 @@ test('demo: play a game to a win, then start another', async ({ browser }, testI
   const page = await context.newPage();
   await page.goto('./');
 
-  const pause = () => page.waitForTimeout(450);
+  const pause = (ms = 500) => page.waitForTimeout(ms);
   await pause();
-  // X: 5, 1, 9 (diagonal). O: 2, 3.
-  for (const n of [5, 2, 1, 3, 9]) {
-    await cell(page, n).click();
-    await pause();
-  }
-  await expect(status(page)).toHaveText('X wins!');
-  await page.waitForTimeout(1200);
+  await page.getByRole('radio', { name: 'Hard' }).check({ force: true });
+  await pause();
 
+  // You: 1, 2, 9. The computer takes the center, blocks 3, then wins 3-5-7.
+  for (const n of [1, 2, 9]) {
+    await cell(page, n).click(); // waits for the computer's move to finish
+    await pause(250);
+  }
+  await expect(status(page)).toHaveText('Computer wins!');
+  await pause(1500);
+
+  // Game 2: the computer moves first.
   await page.getByRole('button', { name: 'New game' }).click();
-  await expect(status(page)).toHaveText("O's turn");
-  await pause();
-  await cell(page, 5).click();
-  await page.waitForTimeout(900);
+  await expect(status(page)).toHaveText('Your turn');
+  await pause(1000);
 
   const video = page.video();
   await context.close();
